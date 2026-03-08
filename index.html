@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Space Tetris</title>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #0a0a12;
+        }
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-family: 'Orbitron', monospace;
+        }
+        #game-container {
+            width: 100%;
+            height: 100%;
+            touch-action: none;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container"></div>
+    <script>
+const COLS = 10;
+const ROWS = 20;
+const CELL_SIZE = 28;
+const BOARD_WIDTH = COLS * CELL_SIZE;
+const BOARD_HEIGHT = ROWS * CELL_SIZE;
+const SIDE_PANEL_WIDTH = 250;
+const GAME_WIDTH = BOARD_WIDTH + SIDE_PANEL_WIDTH * 2 + 40;
+const GAME_HEIGHT = BOARD_HEIGHT + 160;
+const BOARD_X = SIDE_PANEL_WIDTH + 20;
+const BOARD_Y = 100;
+const PREVIEW_X = GAME_WIDTH - SIDE_PANEL_WIDTH / 2;
+const PREVIEW_Y = 280;
+
+const TETROMINOES = {
+    I: { shape: [[1,1,1,1]], color: 0x00f5ff },
+    O: { shape: [[1,1],[1,1]], color: 0xffdd00 },
+    T: { shape: [[0,1,0],[1,1,1]], color: 0xbf00ff },
+    S: { shape: [[0,1,1],[1,1,0]], color: 0x00ff66 },
+    Z: { shape: [[1,1,0],[0,1,1]], color: 0xff3366 },
+    J: { shape: [[1,0,0],[1,1,1]], color: 0x3366ff },
+    L: { shape: [[0,0,1],[1,1,1]], color: 0xff9933 }
+};
+
+const TYPES = Object.keys(TETROMINOES);
+
+class SoundManager {
+    constructor() {
+        this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+
+    playTone(freq, duration, type = 'square', volume = 0.1) {
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(volume, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+    }
+
+    move() { this.playTone(220, 0.05, 'sine', 0.05); }
+    rotate() { 
+        this.playTone(330, 0.08, 'sine', 0.05);
+        setTimeout(() => this.playTone(440, 0.05, 'sine', 0.03), 30);
+    }
+    drop() { this.playTone(110, 0.1, 'triangle', 0.08); }
+    
+    lineClear() {
+        [0, 0.05, 0.1, 0.15].forEach((t, i) => {
+            setTimeout(() => this.playTone(440 + i * 110, 0.15, 'sine', 0.08), t * 1000);
+        });
+    }
+    
+    levelUp() {
+        [0, 0.1, 0.2, 0.3].forEach((t, i) => {
+            setTimeout(() => this.playTone(330 + i * 110, 0.2, 'sine', 0.1), t * 1000);
+        });
+    }
+    
+    gameOver() {
+        [0, 0.15, 0.3, 0.45, 0.6].forEach((t, i) => {
+            setTimeout(() => this.playTone(400 - i * 60, 0.25, 'sawtooth', 0.1), t * 1000);
+        });
+    }
+}
+
+class StartScene extends Phaser.Scene {
+    constructor() { super({ key: 'StartScene' }); }
+
+    preload() {
+        this.load.image('startBg', 'start.png');
+    }
+
+    create() {
+        this.createBackground();
+        this.createTitle();
+        this.createPrompt();
+        this.createCopyright();
+        this.input.keyboard.once('keydown-SPACE', () => this.startGame());
+        this.input.on('pointerdown', () => this.startGame());
+    }
+
+    createBackground() {
+        const bg = this.add.image(GAME_WIDTH / 2, GAME_HEIGHT / 2, 'startBg');
+        bg.setDisplaySize(GAME_WIDTH, GAME_HEIGHT);
+        
+        const overlay = this.add.graphics();
+        overlay.fillStyle(0x000000, 0.3);
+        overlay.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+    }
+
+    createTitle() {
+        const title = this.add.text(GAME_WIDTH / 2, 350, 'SPACE\nTETRIS', {
+            fontFamily: 'Orbitron',
+            fontSize: '80px',
+            fontStyle: 'bold',
+            color: '#ffdd00',
+            align: 'center',
+            stroke: '#996600',
+            strokeThickness: 6
+        }).setOrigin(0.5);
+        
+        title.setShadow(0, 0, '#ffdd00', 15, true, true);
+        
+        this.tweens.add({
+            targets: title,
+            scaleX: 1.05,
+            scaleY: 1.05,
+            duration: 1000,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+        });
+    }
+
+    createPrompt() {
+        const prompt = this.add.text(GAME_WIDTH / 2, 600, 'PRESS SPACE TO START', {
+            fontFamily: 'Orbitron',
+            fontSize: '32px',
+            color: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 3
+        }).setOrigin(0.5);
+
+        this.tweens.add({
+            targets: prompt,
+            alpha: 0.3,
+            duration: 600,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+        });
+    }
+
+    createCopyright() {
+        const copyright = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 30, 'Made by Škone & Sava, Copyright 2026.', {
+            fontFamily: 'Orbitron',
+            fontSize: '14px',
+            color: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 2
+        }).setOrigin(0.5);
+        
+        copyright.setShadow(2, 2, '#000000', 3, true, true);
+    }
+
+    startGame() {
+        this.sound = new SoundManager();
+        this.scene.start('GameScene');
+    }
+}
+
+class GameScene extends Phaser.Scene {
+    constructor() { super({ key: 'GameScene' }); }
+
+    init() {
+        this.board = Array(ROWS).fill(null).map(() => Array(COLS).fill(0));
+        this.score = 0;
+        this.level = 1;
+        this.lines = 0;
+        this.currentPiece = null;
+        this.nextPiece = null;
+        this.isGameOver = false;
+        this.dropTimer = 0;
+        this.dropInterval = 800;
+        this.sound = new SoundManager();
+    }
+    
+
+    create() {
+        this.createPanels();
+        this.createStars();
+        this.createFrame();
+        
+        this.boardBackground = this.add.graphics();
+        this.boardBackground.setDepth(1);
+        
+        this.boardCellsGraphics = this.add.graphics();
+        this.boardCellsGraphics.setDepth(2);
+        this.pieceGraphics = this.add.graphics();
+        this.pieceGraphics.setDepth(3);
+        this.nextPreviewGraphics = this.add.graphics();
+        this.nextPreviewGraphics.setDepth(2);
+        
+        this.spawnPiece();
+        this.setupInput();
+        this.updateUI();
+        this.firstFrame = true;
+    }
+
+    createPanels() {
+        const leftPanel = this.add.graphics();
+        leftPanel.setDepth(-1);
+        leftPanel.fillGradientStyle(0x1a3a5c, 0x1a3a5c, 0x4a7fa8, 0x4a7fa8);
+        leftPanel.fillRect(0, 0, SIDE_PANEL_WIDTH, GAME_HEIGHT);
+
+        const rightPanel = this.add.graphics();
+        rightPanel.setDepth(-1);
+        rightPanel.fillGradientStyle(0x4a7fa8, 0x4a7fa8, 0x1a3a5c, 0x1a3a5c);
+        rightPanel.fillRect(GAME_WIDTH - SIDE_PANEL_WIDTH, 0, SIDE_PANEL_WIDTH, GAME_HEIGHT);
+
+        const titleStyle = { fontFamily: 'Orbitron', fontSize: '24px', color: '#ffffff' };
+        const labelStyle = { fontFamily: 'Orbitron', fontSize: '20px', color: '#aaddff' };
+        const valueStyle = { fontFamily: 'Orbitron', fontSize: '36px', fontStyle: 'bold', color: '#00f5ff' };
+
+        this.add.text(SIDE_PANEL_WIDTH / 2, 50, 'STATISTICS', { ...titleStyle }).setOrigin(0.5);
+        
+        this.add.text(SIDE_PANEL_WIDTH / 2, 150, 'LEVEL', labelStyle).setOrigin(0.5);
+        this.levelText = this.add.text(SIDE_PANEL_WIDTH / 2, 200, '1', valueStyle).setOrigin(0.5);
+
+        this.add.text(SIDE_PANEL_WIDTH / 2, 320, 'LINES', labelStyle).setOrigin(0.5);
+        this.linesText = this.add.text(SIDE_PANEL_WIDTH / 2, 370, '0', valueStyle).setOrigin(0.5);
+
+        this.add.text(SIDE_PANEL_WIDTH / 2, 490, 'SCORE', labelStyle).setOrigin(0.5);
+        this.scoreText = this.add.text(SIDE_PANEL_WIDTH / 2, 540, '0', valueStyle).setOrigin(0.5);
+
+        this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, 50, 'NEXT', titleStyle).setOrigin(0.5);
+        
+        // Touch zone indicators (semicircles with arrows)
+        // Left panel - bottom circle with left arrow
+        this.leftCircleGraphics = this.add.graphics();
+        this.leftCircleGraphics.setDepth(5);
+        this.leftCircleGraphics.fillStyle(0xffffff, 1);
+        this.leftCircleGraphics.fillCircle(SIDE_PANEL_WIDTH / 2, GAME_HEIGHT - 80, 24);
+        this.leftCircleText = this.add.text(SIDE_PANEL_WIDTH / 2, GAME_HEIGHT - 82, '◄', { 
+            fontFamily: 'Orbitron', fontSize: '20px', color: '#003366' 
+        }).setOrigin(0.5).setDepth(6);
+        
+        // Right panel - bottom circle with right arrow
+        this.rightCircleGraphics = this.add.graphics();
+        this.rightCircleGraphics.setDepth(5);
+        this.rightCircleGraphics.fillStyle(0xffffff, 1);
+        this.rightCircleGraphics.fillCircle(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, GAME_HEIGHT - 80, 24);
+        this.rightCircleText = this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, GAME_HEIGHT - 82, '►', { 
+            fontFamily: 'Orbitron', fontSize: '20px', color: '#003366' 
+        }).setOrigin(0.5).setDepth(6);
+        
+        // Middle panel (game board) - bottom 1/5 circle with down arrow (drop)
+        this.midBottomCircleGraphics = this.add.graphics();
+        this.midBottomCircleGraphics.setDepth(5);
+        this.midBottomCircleGraphics.fillStyle(0xffffff, 1);
+        this.midBottomCircleGraphics.fillCircle(BOARD_X + BOARD_WIDTH / 2, GAME_HEIGHT - 60, 24);
+        this.midBottomCircleText = this.add.text(BOARD_X + BOARD_WIDTH / 2, GAME_HEIGHT - 62, '▼', { 
+            fontFamily: 'Orbitron', fontSize: '20px', color: '#003366' 
+        }).setOrigin(0.5).setDepth(6);
+        
+        // Middle panel - top circle with rotate arrow
+        this.midTopCircleGraphics = this.add.graphics();
+        this.midTopCircleGraphics.setDepth(5);
+        this.midTopCircleGraphics.fillStyle(0xffffff, 1);
+        this.midTopCircleGraphics.fillCircle(BOARD_X + BOARD_WIDTH / 2, BOARD_Y - 50, 24);
+        this.midTopCircleText = this.add.text(BOARD_X + BOARD_WIDTH / 2, BOARD_Y - 52, '↻', { 
+            fontFamily: 'Orbitron', fontSize: '20px', color: '#003366' 
+        }).setOrigin(0.5).setDepth(6);
+        
+        // Store all circle controls for visibility management
+        this.circleControls = [
+            this.leftCircleGraphics, this.leftCircleText,
+            this.rightCircleGraphics, this.rightCircleText,
+            this.midBottomCircleGraphics, this.midBottomCircleText,
+            this.midTopCircleGraphics, this.midTopCircleText
+        ];
+        
+        // Show circles for 5 seconds with blinking, then hide
+        this.showCircleControls();
+        
+        this.tweens.add({
+            targets: this.circleControls,
+            alpha: 0,
+            duration: 300,
+            yoyo: true,
+            repeat: 8,
+            onComplete: () => this.hideCircleControls()
+        });
+        
+        // Show circles on any touch/click
+        this.input.on('pointerdown', () => {
+            this.showCircleControls();
+            this.time.delayedCall(500, () => this.hideCircleControls());
+        });
+        
+        this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, 465, 'CONTROLS', { ...titleStyle, fontSize: '20px' }).setOrigin(0.5);
+        this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, 505, '← → Move', { ...labelStyle, fontSize: '16px' }).setOrigin(0.5);
+        this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, 540, '↑ Rotate', { ...labelStyle, fontSize: '16px' }).setOrigin(0.5);
+        this.add.text(GAME_WIDTH - SIDE_PANEL_WIDTH / 2, 575, '↓ Drop', { ...labelStyle, fontSize: '16px' }).setOrigin(0.5);
+    }
+
+    createStars() {
+        this.spaceElements = [];
+        
+        for (let i = 0; i < 3; i++) {
+            const x = BOARD_X + Phaser.Math.Between(BOARD_WIDTH * 0.2, BOARD_WIDTH * 0.8);
+            const y = BOARD_Y + Phaser.Math.Between(BOARD_HEIGHT * 0.2, BOARD_HEIGHT * 0.8);
+            this.createGalaxy(x, y);
+        }
+        
+        for (let i = 0; i < 4; i++) {
+            const x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+            const y = BOARD_Y + Phaser.Math.Between(0, BOARD_HEIGHT);
+            const size = Phaser.Math.Between(15, 35);
+            const color = Phaser.Math.RND.pick([0xff6b6b, 0x4ecdc4, 0x45b7d1, 0x96ceb4, 0xffeaa7, 0xdfe6e9]);
+            this.createPlanet(x, y, size, color);
+        }
+        
+        for (let i = 0; i < 2; i++) {
+            this.createComet();
+        }
+        
+        this.stars = [];
+        for (let i = 0; i < 100; i++) {
+            const x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+            const y = BOARD_Y + Phaser.Math.Between(0, BOARD_HEIGHT);
+            const size = Phaser.Math.FloatBetween(0.5, 2);
+            const star = this.add.circle(x, y, size, 0xffffff, Phaser.Math.FloatBetween(0.3, 0.8));
+            star.setDepth(0.5);
+            star.speed = Phaser.Math.FloatBetween(0.2, 0.8);
+            this.stars.push(star);
+        }
+    }
+
+    createGalaxy(x, y) {
+        const galaxy = this.add.graphics();
+        galaxy.setDepth(0.1);
+        
+        const colors = [0x9b59b6, 0x8e44ad, 0x6c3483, 0xe8daef];
+        const baseColor = Phaser.Math.RND.pick(colors);
+        
+        for (let i = 0; i < 3; i++) {
+            const radius = 40 + i * 20;
+            galaxy.fillStyle(baseColor, 0.15);
+            galaxy.fillEllipse(x, y, radius * 2, radius * 0.6);
+        }
+        
+        galaxy.fillStyle(0xffffff, 0.5);
+        galaxy.fillCircle(x, y, 3);
+        
+        this.spaceElements.push({ graphic: galaxy, type: 'galaxy', speed: 0.05 });
+    }
+
+    createPlanet(x, y, size, color) {
+        const planet = this.add.graphics();
+        planet.setDepth(0.2);
+        
+        planet.fillStyle(color, 0.5);
+        planet.fillCircle(x, y, size);
+        
+        planet.fillStyle(0x000000, 0.2);
+        planet.fillCircle(x + size * 0.3, y - size * 0.1, size * 0.4);
+        
+        const ring = Phaser.Math.Between(0, 1);
+        if (ring) {
+            planet.lineStyle(3, 0xffffff, 0.3);
+            planet.strokeEllipse(x, y, size * 2.5, size * 0.5);
+        }
+        
+        this.spaceElements.push({ graphic: planet, type: 'planet', speed: Phaser.Math.FloatBetween(0.03, 0.1) });
+    }
+
+    createComet() {
+        const startX = Phaser.Math.Between(0, 1) ? BOARD_X : BOARD_X + BOARD_WIDTH;
+        const startY = BOARD_Y + Phaser.Math.Between(0, BOARD_HEIGHT);
+        
+        const comet = this.add.graphics();
+        comet.setDepth(0.3);
+        
+        const angle = Phaser.Math.FloatBetween(0.5, 2.5);
+        const length = Phaser.Math.Between(60, 100);
+        
+        const tailX = startX - Math.cos(angle) * length;
+        const tailY = startY - Math.sin(angle) * length;
+        
+        const gradient = comet;
+        for (let i = 0; i < 10; i++) {
+            const t = i / 10;
+            const tx = startX + (tailX - startX) * t;
+            const ty = startY + (tailY - startY) * t;
+            const tSize = 4 * (1 - t);
+            gradient.fillStyle(0x87ceeb, 0.4 * (1 - t));
+            gradient.fillCircle(tx, ty, tSize);
+        }
+        
+        gradient.fillStyle(0xffffff, 0.7);
+        gradient.fillCircle(startX, startY, 5);
+        
+        this.spaceElements.push({ 
+            graphic: comet, 
+            type: 'comet', 
+            speed: 1.5,
+            x: startX,
+            y: startY,
+            angle: angle,
+            tailX: tailX,
+            tailY: tailY
+        });
+    }
+
+    createFrame() {
+        this.frameGraphics = this.add.graphics();
+        this.frameGraphics.setDepth(4);
+        this.frameGraphics.lineStyle(4, 0x00f5ff, 1);
+        this.frameGraphics.strokeRect(BOARD_X - 2, BOARD_Y - 2, BOARD_WIDTH + 4, BOARD_HEIGHT + 4);
+        
+        this.frameGlow = this.add.graphics();
+        this.frameGlow.setDepth(4);
+        this.frameGlow.lineStyle(8, 0x00f5ff, 0.3);
+        this.frameGlow.strokeRect(BOARD_X - 6, BOARD_Y - 6, BOARD_WIDTH + 12, BOARD_HEIGHT + 12);
+    }
+
+    spawnPiece() {
+        if (this.currentPieceGraphics) {
+            this.currentPieceGraphics.forEach(g => g.destroy());
+            this.currentPieceGraphics = [];
+        }
+        if (this.ghostGraphics) {
+            this.ghostGraphics.destroy();
+            this.ghostGraphics = null;
+        }
+        
+        if (!this.nextPiece) {
+            this.nextPiece = this.createRandomPiece();
+        }
+        this.currentPiece = this.nextPiece;
+        this.nextPiece = this.createRandomPiece();
+        
+        this.currentPiece.x = Math.floor(COLS / 2) - Math.floor(this.currentPiece.shape[0].length / 2);
+        this.currentPiece.y = 0;
+        
+        if (this.checkCollision(this.currentPiece, 0, 0)) {
+            this.gameOver();
+        }
+    }
+
+    createRandomPiece() {
+        const type = TYPES[Phaser.Math.Between(0, TYPES.length - 1)];
+        return {
+            type,
+            shape: TETROMINOES[type].shape.map(row => [...row]),
+            color: TETROMINOES[type].color
+        };
+    }
+
+    setupInput() {
+        this.input.keyboard.on('keydown-LEFT', () => this.movePiece(-1, 0));
+        this.input.keyboard.on('keydown-RIGHT', () => this.movePiece(1, 0));
+        this.input.keyboard.on('keydown-DOWN', () => this.hardDrop());
+        this.input.keyboard.on('keydown-UP', () => this.rotatePiece());
+        
+        // Mobile touch controls
+        this.input.on('pointerdown', (pointer) => {
+            const touchX = pointer.x;
+            const touchY = pointer.y;
+            
+            // Left third of screen - move left
+            if (touchX < GAME_WIDTH / 3) {
+                this.movePiece(-1, 0);
+            }
+            // Right third of screen - move right
+            else if (touchX > GAME_WIDTH * 2 / 3) {
+                this.movePiece(1, 0);
+            }
+            // Middle third - rotate or drop based on Y position
+            else {
+                // Bottom 1/5 of screen = drop, rest = rotate
+                if (touchY > GAME_HEIGHT * 4 / 5) {
+                    this.hardDrop();
+                } else {
+                    this.rotatePiece();
+                }
+            }
+        });
+    }
+
+    movePiece(dx, dy) {
+        if (this.isGameOver || !this.currentPiece) return;
+        
+        if (!this.checkCollision(this.currentPiece, dx, dy)) {
+            this.currentPiece.x += dx;
+            this.currentPiece.y += dy;
+            if (dx !== 0) this.sound.move();
+            return true;
+        }
+        return false;
+    }
+
+    rotatePiece() {
+        if (this.isGameOver || !this.currentPiece) return;
+        
+        const oldShape = this.currentPiece.shape;
+        const newShape = this.rotateMatrix(oldShape);
+        const oldX = this.currentPiece.x;
+        
+        this.currentPiece.shape = newShape;
+        
+        if (this.checkCollision(this.currentPiece, 0, 0)) {
+            const kicks = [-1, 1, -2, 2];
+            let rotated = false;
+            
+            for (const kick of kicks) {
+                if (!this.checkCollision(this.currentPiece, kick, 0)) {
+                    this.currentPiece.x += kick;
+                    rotated = true;
+                    break;
+                }
+            }
+            
+            if (!rotated) {
+                this.currentPiece.shape = oldShape;
+                return;
+            }
+        }
+        
+        this.sound.rotate();
+    }
+
+    hardDrop() {
+        if (this.isGameOver || !this.currentPiece) return;
+        
+        while (!this.checkCollision(this.currentPiece, 0, 1)) {
+            this.currentPiece.y++;
+        }
+        
+        this.sound.drop();
+        this.lockPiece();
+    }
+
+    rotateMatrix(matrix) {
+        const rows = matrix.length;
+        const cols = matrix[0].length;
+        const result = Array(cols).fill(null).map(() => Array(rows).fill(0));
+        
+        for (let y = 0; y < rows; y++) {
+            for (let x = 0; x < cols; x++) {
+                result[cols - 1 - x][y] = matrix[y][x];
+            }
+        }
+        return result;
+    }
+
+    checkCollision(piece, dx, dy) {
+        const shape = piece.shape;
+        const newX = piece.x + dx;
+        const newY = piece.y + dy;
+        
+        for (let y = 0; y < shape.length; y++) {
+            for (let x = 0; x < shape[y].length; x++) {
+                if (shape[y][x]) {
+                    const boardX = newX + x;
+                    const boardY = newY + y;
+                    
+                    if (boardX < 0 || boardX >= COLS || boardY >= ROWS) return true;
+                    if (boardY >= 0 && this.board[boardY][boardX]) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    lockPiece() {
+        const piece = this.currentPiece;
+        
+        piece.shape.forEach((row, y) => {
+            row.forEach((cell, x) => {
+                if (cell) {
+                    const boardY = piece.y + y;
+                    const boardX = piece.x + x;
+                    if (boardY >= 0) {
+                        this.board[boardY][boardX] = piece.color;
+                    }
+                }
+            });
+        });
+        
+        this.checkLines();
+        this.spawnPiece();
+    }
+
+    checkLines() {
+        let linesCleared = 0;
+        
+        for (let y = ROWS - 1; y >= 0; y--) {
+            if (this.board[y].every(cell => cell !== 0)) {
+                this.board.splice(y, 1);
+                this.board.unshift(Array(COLS).fill(0));
+                linesCleared++;
+                y++;
+            }
+        }
+        
+        if (linesCleared > 0) {
+            this.createLineClearEffect(linesCleared);
+            this.sound.lineClear();
+            
+            const points = [0, 100, 300, 500, 800];
+            this.score += points[linesCleared] * this.level;
+            this.lines += linesCleared;
+            
+            const newLevel = Math.floor(this.lines / 10) + 1;
+            if (newLevel > this.level) {
+                this.level = newLevel;
+                this.dropInterval = Math.max(100, 800 - (this.level - 1) * 50);
+                this.sound.levelUp();
+                this.screenShake();
+            }
+            
+            this.updateUI();
+        }
+    }
+
+    createLineClearEffect(lines) {
+        const particles = [];
+        
+        for (let i = 0; i < lines * 20; i++) {
+            const x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+            const y = BOARD_Y + Phaser.Math.Between(100, BOARD_HEIGHT);
+            const particle = this.add.circle(x, y, Phaser.Math.Between(2, 6), 
+                Phaser.Math.RND.pick([0x00f5ff, 0xffdd00, 0xbf00ff, 0x00ff66, 0xff3366, 0x3366ff, 0xff9933]));
+            
+            this.tweens.add({
+                targets: particle,
+                y: y - 100 - Math.random() * 100,
+                alpha: 0,
+                scale: 0,
+                duration: 600,
+                ease: 'Cubic.easeOut',
+                onComplete: () => particle.destroy()
+            });
+        }
+        
+        const flash = this.add.rectangle(BOARD_X + BOARD_WIDTH / 2, BOARD_Y + BOARD_HEIGHT / 2, 
+            BOARD_WIDTH, BOARD_HEIGHT, 0xffffff);
+        
+        this.tweens.add({
+            targets: flash,
+            alpha: 0,
+            duration: 200,
+            onComplete: () => flash.destroy()
+        });
+    }
+
+    screenShake() {
+        this.cameras.main.shake(300, 0.01);
+        
+        this.tweens.add({
+            targets: this.frameGlow,
+            alpha: 0.8,
+            duration: 100,
+            yoyo: true,
+            repeat: 2
+        });
+    }
+
+    updateUI() {
+        this.levelText.setText(this.level.toString());
+        this.linesText.setText(this.lines.toString());
+        this.scoreText.setText(this.score.toString());
+    }
+
+    gameOver() {
+        this.isGameOver = true;
+        this.sound.gameOver();
+        this.hideCircleControls();
+        
+        if (this.boardBackground) this.boardBackground.setVisible(false);
+        if (this.boardCellsGraphics) this.boardCellsGraphics.setVisible(false);
+        if (this.pieceGraphics) this.pieceGraphics.setVisible(false);
+        if (this.nextPreviewGraphics) this.nextPreviewGraphics.setVisible(false);
+        if (this.frameGraphics) this.frameGraphics.setVisible(false);
+        if (this.frameGlow) this.frameGlow.setVisible(false);
+        this.stars.forEach(s => s.setVisible(false));
+        this.spaceElements.forEach(e => e.graphic.setVisible(false));
+        
+        const frameObjects = this.children.list.filter(c => c.type === 'Graphics');
+        frameObjects.forEach(obj => {
+            if (obj.x >= BOARD_X - 50 && obj.x <= BOARD_X + BOARD_WIDTH + 50 &&
+                obj.y >= BOARD_Y - 50 && obj.y <= BOARD_Y + BOARD_HEIGHT + 50) {
+                obj.setVisible(false);
+            }
+        });
+        
+        for (let i = 0; i < 60; i++) {
+            const x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+            const y = BOARD_Y + Phaser.Math.Between(0, BOARD_HEIGHT);
+            const particle = this.add.circle(x, y, Phaser.Math.Between(4, 12), 
+                Phaser.Math.RND.pick([0xff3366, 0xff6600, 0xff0066, 0xff0000]));
+            
+            const angle = Phaser.Math.FloatBetween(0, Math.PI * 2);
+            const speed = Phaser.Math.Between(100, 300);
+            
+            this.tweens.add({
+                targets: particle,
+                x: x + Math.cos(angle) * speed,
+                y: y + Math.sin(angle) * speed,
+                alpha: 0,
+                scale: 0,
+                duration: 1000,
+                ease: 'Cubic.easeOut',
+                onComplete: () => particle.destroy()
+            });
+        }
+        
+        const overlay = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x000000, 0.7);
+        
+        const gameOverText = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 - 80, 'GAME OVER', {
+            fontFamily: 'Orbitron',
+            fontSize: '72px',
+            fontStyle: 'bold',
+            color: '#ff3366',
+            stroke: '#660011',
+            strokeThickness: 8
+        }).setOrigin(0.5);
+        
+        gameOverText.setShadow(0, 0, '#ff0000', 40, true, true);
+        
+        const finalScoreText = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT / 2 + 30, `FINAL SCORE: ${this.score}`, {
+            fontFamily: 'Orbitron',
+            fontSize: '36px',
+            color: '#ffffff'
+        }).setOrigin(0.5);
+        
+        this.tweens.add({
+            targets: gameOverText,
+            scaleX: 1.1,
+            scaleY: 1.1,
+            duration: 500,
+            yoyo: true,
+            repeat: -1
+        });
+        
+        this.time.delayedCall(5000, () => {
+            this.scene.start('StartScene');
+        });
+        
+        // Allow tap to restart immediately
+        this.input.on('pointerdown', () => {
+            this.scene.start('StartScene');
+        });
+    }
+    
+    showCircleControls() {
+        if (this.circleControls) {
+            this.circleControls.forEach(ctrl => ctrl.setVisible(true));
+        }
+    }
+    
+    hideCircleControls() {
+        if (this.circleControls) {
+            this.circleControls.forEach(ctrl => ctrl.setVisible(false));
+        }
+    }
+
+    update(time, delta) {
+        if (this.isGameOver) return;
+        
+        if (this.firstFrame) {
+            this.firstFrame = false;
+            this.drawGame();
+        }
+        
+        this.stars.forEach(star => {
+            star.y += star.speed * delta * 0.05;
+            if (star.y > BOARD_Y + BOARD_HEIGHT) {
+                star.y = BOARD_Y;
+                star.x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+            }
+        });
+        
+        this.spaceElements.forEach(elem => {
+            if (elem.type === 'comet') {
+                elem.x += Math.cos(elem.angle) * elem.speed * delta * 0.1;
+                elem.y += Math.sin(elem.angle) * elem.speed * delta * 0.1;
+                
+                if (elem.x > BOARD_X + BOARD_WIDTH + 100 || elem.x < BOARD_X - 100 ||
+                    elem.y > BOARD_Y + BOARD_HEIGHT + 100 || elem.y < BOARD_Y - 100) {
+                    elem.x = Phaser.Math.Between(0, 1) ? BOARD_X - 50 : BOARD_X + BOARD_WIDTH + 50;
+                    elem.y = BOARD_Y + Phaser.Math.Between(0, BOARD_HEIGHT);
+                    elem.angle = Phaser.Math.FloatBetween(0.3, 2.7);
+                }
+                
+                elem.graphic.clear();
+                
+                const tailX = elem.x - Math.cos(elem.angle) * 80;
+                const tailY = elem.y - Math.sin(elem.angle) * 80;
+                
+                for (let i = 0; i < 10; i++) {
+                    const t = i / 10;
+                    const tx = elem.x + (tailX - elem.x) * t;
+                    const ty = elem.y + (tailY - elem.y) * t;
+                    const tSize = 4 * (1 - t);
+                    elem.graphic.fillStyle(0x87ceeb, 0.4 * (1 - t));
+                    elem.graphic.fillCircle(tx, ty, tSize);
+                }
+                elem.graphic.fillStyle(0xffffff, 0.7);
+                elem.graphic.fillCircle(elem.x, elem.y, 5);
+            } else {
+                elem.graphic.y += elem.speed * delta * 0.05;
+                if (elem.graphic.y > BOARD_Y + BOARD_HEIGHT + 100) {
+                    elem.graphic.y = BOARD_Y - 50;
+                    elem.graphic.x = BOARD_X + Phaser.Math.Between(0, BOARD_WIDTH);
+                }
+            }
+        });
+        
+        this.drawGame();
+        
+        this.dropTimer += delta;
+        if (this.dropTimer >= this.dropInterval) {
+            this.dropTimer = 0;
+            if (!this.movePiece(0, 1)) {
+                this.lockPiece();
+            }
+        }
+    }
+
+    drawGame() {
+        if (!this.boardCellsGraphics || !this.pieceGraphics || !this.nextPreviewGraphics) return;
+        
+        this.boardCellsGraphics.clear();
+        for (let y = 0; y < ROWS; y++) {
+            for (let x = 0; x < COLS; x++) {
+                if (this.board[y][x]) {
+                    this.drawCell(this.boardCellsGraphics, BOARD_X + x * CELL_SIZE, BOARD_Y + y * CELL_SIZE, this.board[y][x]);
+                }
+            }
+        }
+        
+        this.pieceGraphics.clear();
+        
+        if (this.currentPiece) {
+            this.currentPiece.shape.forEach((row, y) => {
+                row.forEach((cell, x) => {
+                    if (cell) {
+                        this.drawCell(this.pieceGraphics, BOARD_X + (this.currentPiece.x + x) * CELL_SIZE, 
+                            BOARD_Y + (this.currentPiece.y + y) * CELL_SIZE, this.currentPiece.color);
+                    }
+                });
+            });
+        }
+        
+        this.drawNextPreview();
+    }
+
+    drawCell(graphics, x, y, color, alpha = 1) {
+        graphics.fillStyle(color, alpha);
+        graphics.fillRect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2);
+        
+        graphics.fillStyle(0xffffff, 0.3 * alpha);
+        graphics.fillRect(x + 1, y + 1, CELL_SIZE - 2, 4);
+        graphics.fillRect(x + 1, y + 1, 4, CELL_SIZE - 2);
+        
+        graphics.fillStyle(0x000000, 0.2 * alpha);
+        graphics.fillRect(x + CELL_SIZE - 5, y + 5, 4, CELL_SIZE - 6);
+        graphics.fillRect(x + 5, y + CELL_SIZE - 5, CELL_SIZE - 6, 4);
+    }
+
+    drawNextPreview() {
+        this.nextPreviewGraphics.clear();
+        
+        const piece = this.nextPiece;
+        const previewOffsetX = PREVIEW_X - (piece.shape[0].length * CELL_SIZE) / 2;
+        const previewOffsetY = PREVIEW_Y - (piece.shape.length * CELL_SIZE) / 2;
+        
+        piece.shape.forEach((row, y) => {
+            row.forEach((cell, x) => {
+                if (cell) {
+                    this.drawCell(this.nextPreviewGraphics, previewOffsetX + x * CELL_SIZE, previewOffsetY + y * CELL_SIZE, piece.color);
+                }
+            });
+        });
+    }
+}
+
+const config = {
+    type: Phaser.AUTO,
+    width: GAME_WIDTH,
+    height: GAME_HEIGHT,
+    parent: 'game-container',
+    backgroundColor: '#0a0a12',
+    scale: {
+        mode: Phaser.Scale.FIT,
+        autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    scene: [StartScene, GameScene]
+};
+
+const game = new Phaser.Game(config);
+    </script>
+</body>
+</html>
